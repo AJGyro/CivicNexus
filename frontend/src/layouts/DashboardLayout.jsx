@@ -120,11 +120,9 @@ export default function DashboardLayout() {
         </button>
       </div>
 
-
-
       <nav className="flex-1 overflow-y-auto p-3 space-y-4">
         {navGroups.map((grp) => {
-          const visible = grp.items.filter((i) => i.roles.includes(role));
+          const visible = grp.items;
           if (!visible.length) return null;
           return (
             <div key={grp.title}>

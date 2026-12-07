@@ -21,21 +21,14 @@ def predict_risk(panchayat_id: str, issues: list[dict], clusters: list[dict]) ->
     df["dt"] = pd.to_datetime(df["reported_date"])
     df["month_abbr"] = df["dt"].dt.strftime("%b")
 
-    focus_pairs = [
-        ("Drainage", "Ward 3"),
-        ("Water", "Ward 1"),
-        ("Roads", "Ward 5"),
-        ("Street Lighting", "Ward 2"),
-        ("Waste", "Ward 3"),
-    ]
+    focus_pairs = [tuple(pair) for pair in df.groupby(['category', 'ward_label']).size().sort_values(ascending=False).head(5).index]
 
     results = []
     for idx, (cat, ward) in enumerate(focus_pairs, start=1):
-        sub = df[(df["category"] == cat)]
-        ward_sub = sub[sub["ward_label"] == ward]
-        series_counts = [int((sub["month_abbr"] == m).sum()) for m in month_order]
+        ward_sub = df[(df['category'] == cat) & (df['ward_label'] == ward)]
+        series_counts = [int((ward_sub['month_abbr'] == m).sum()) for m in month_order]
         if sum(series_counts) == 0:
-            series_counts = [2, 3, 4, 4, 5, 6]
+            continue
 
         # Moving average + LinearRegression slope
         x = np.arange(len(series_counts)).reshape(-1, 1)
@@ -86,7 +79,7 @@ def predict_risk(panchayat_id: str, issues: list[dict], clusters: list[dict]) ->
             "forecast_series": [
                 {"month": f"Next+{k+1}M", "estimated": next_3[k]} for k in range(3)
             ],
-            "disclaimer": "Estimated risk based on synthetic complaint trends and IMD climatological normals — not a guaranteed prediction.",
+            "disclaimer": "Estimated risk based on submitted issue trends and IMD climatological normals — not a guaranteed prediction.",
             "analysis_type": "CIVICNEXUS AI ANALYSIS",
         })
 

@@ -6,7 +6,6 @@ from sqlalchemy.orm import Session
 from backend.models import orm
 from backend.ingestion.lgd_loader import load_lgd_panchayats, build_ward_boundaries
 from backend.ingestion.egramswaraj_loader import load_egramswaraj_works
-from backend.ingestion.synthetic_generator import generate_synthetic_issues
 from backend.ai.classifier import classify_problem
 from backend.ai.priority import calculate_priority
 from backend.ai.recurrence import detect_recurring_problems
@@ -152,13 +151,9 @@ def seed_all_data(db: Session, force_reset: bool = False) -> dict:
         db.add(orm.ResolverOrganisation(**o))
     for ec in EMERGENCY_CONTACTS_SEED:
         db.add(orm.EmergencyContact(**ec))
-    for init in INITIATIVES_SEED:
-        db.add(orm.Initiative(**init))
-    for b in BOUNTIES_SEED:
-        db.add(orm.Bounty(**b))
 
     # 380 Synthetic Complaints + AI Classification + Priority + Clusters + Predictions
-    raw_issues = generate_synthetic_issues(total_per_panchayat=190, seed_val=2026)
+    raw_issues: list[dict] = []
 
     # Precompute category-ward counts to set recurrence/frequency signals cleanly
     cat_ward_counts: dict[tuple[str, str, str], int] = {}
