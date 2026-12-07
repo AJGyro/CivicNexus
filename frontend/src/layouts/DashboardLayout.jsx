@@ -24,6 +24,11 @@ import {
   X,
   Shield,
   Server,
+  Sliders,
+  Landmark,
+  ShieldAlert,
+  KeyRound,
+  Eye,
 } from 'lucide-react';
 import { useCivic } from '../context/CivicContext';
 import { HonestyBanner } from '../components/HonestyBadge';
@@ -40,6 +45,11 @@ export default function DashboardLayout() {
     setRole,
     lang,
     setLang,
+    fontScale,
+    setFontScale,
+    highContrast,
+    setHighContrast,
+    authUser,
     t,
     toasts,
     setAddPanchayatOpen,
@@ -49,38 +59,46 @@ export default function DashboardLayout() {
   const [mobileNav, setMobileNav] = useState(false);
   const [serverModalOpen, setServerModalOpen] = useState(false);
 
+  const OFFICIAL = ['Super Admin', 'Panchayat Admin', 'Panchayat Official'];
+  const ADMIN = ['Super Admin', 'Panchayat Admin'];
+  const ALL = ['Citizen', 'Panchayat Admin', 'Panchayat Official', 'Government Department / Resolver', 'NGO / CSR Partner', 'Charity / Welfare Organization', 'Community Partner', 'Public Viewer', 'Super Admin'];
+
   const navGroups = [
     {
       title: 'Panchayat Intelligence',
       items: [
-        { to: '/', label: t.nav.overview, icon: LayoutDashboard, roles: ['Administrator', 'Panchayat Officer', 'Citizen', 'NGO/CSR Partner'] },
-        { to: '/issues', label: t.nav.issues, icon: FileSearch, roles: ['Administrator', 'Panchayat Officer', 'Citizen'] },
-        { to: '/priority', label: t.nav.priority, icon: ListOrdered, roles: ['Administrator', 'Panchayat Officer'] },
-        { to: '/recurring', label: t.nav.recurring, icon: Repeat, roles: ['Administrator', 'Panchayat Officer'] },
-        { to: '/map', label: t.nav.map, icon: Map, roles: ['Administrator', 'Panchayat Officer', 'Citizen', 'NGO/CSR Partner'] },
-        { to: '/predictions', label: t.nav.predictions, icon: TrendingUp, roles: ['Administrator', 'Panchayat Officer'] },
-        { to: '/resolver', label: t.nav.resolver, icon: UserCheck, roles: ['Administrator', 'Panchayat Officer'] },
-        { to: '/works', label: t.nav.works, icon: Building2, roles: ['Administrator', 'Panchayat Officer', 'Citizen'] },
-        { to: '/dev-insights', label: t.nav.devInsights, icon: BarChart2, roles: ['Administrator', 'Panchayat Officer'] },
-        { to: '/evidence', label: t.nav.evidence, icon: ShieldCheck, roles: ['Administrator', 'Panchayat Officer', 'Citizen'] },
-        { to: '/reports', label: t.nav.reports, icon: FileSpreadsheet, roles: ['Administrator', 'Panchayat Officer'] },
+        { to: '/', label: t.nav.overview, icon: LayoutDashboard, roles: ALL },
+        { to: '/issues', label: t.nav.issues, icon: FileSearch, roles: ALL.filter((r) => r !== 'Public Viewer') },
+        { to: '/priority', label: t.nav.priority, icon: ListOrdered, roles: [...OFFICIAL, 'Government Department / Resolver'] },
+        { to: '/recurring', label: t.nav.recurring, icon: Repeat, roles: OFFICIAL },
+        { to: '/map', label: t.nav.map, icon: Map, roles: ALL },
+        { to: '/predictions', label: t.nav.predictions, icon: TrendingUp, roles: OFFICIAL },
+        { to: '/decisionlab', label: 'DecisionLab', icon: Sliders, roles: OFFICIAL },
+        { to: '/resolver', label: t.nav.resolver, icon: UserCheck, roles: [...OFFICIAL, 'Government Department / Resolver'] },
+        { to: '/works', label: t.nav.works, icon: Building2, roles: ALL },
+        { to: '/dev-insights', label: t.nav.devInsights, icon: BarChart2, roles: OFFICIAL },
+        { to: '/evidence', label: t.nav.evidence, icon: ShieldCheck, roles: ALL.filter((r) => r !== 'Public Viewer') },
+        { to: '/reports', label: t.nav.reports, icon: FileSpreadsheet, roles: OFFICIAL },
       ],
     },
     {
       title: 'Stakeholder Portals',
       items: [
-        { to: '/citizen', label: t.nav.citizen, icon: Users, roles: ['Administrator', 'Panchayat Officer', 'Citizen'] },
-        { to: '/ngo', label: t.nav.ngo, icon: Handshake, roles: ['Administrator', 'Panchayat Officer', 'NGO/CSR Partner'] },
-        { to: '/public', label: t.nav.public, icon: Globe, roles: ['Administrator', 'Panchayat Officer', 'Citizen', 'NGO/CSR Partner'] },
-        { to: '/bounty', label: t.nav.bounty, icon: Award, roles: ['Administrator', 'Panchayat Officer', 'Citizen', 'NGO/CSR Partner'] },
+        { to: '/governance', label: 'Governance Hub', icon: Landmark, roles: ALL },
+        { to: '/citizen', label: t.nav.citizen, icon: Users, roles: ['Citizen', ...ADMIN] },
+        { to: '/ngo', label: t.nav.ngo, icon: Handshake, roles: ['NGO / CSR Partner', 'Charity / Welfare Organization', 'Community Partner', ...ADMIN] },
+        { to: '/public', label: t.nav.public, icon: Globe, roles: ALL },
+        { to: '/bounty', label: t.nav.bounty, icon: Award, roles: ALL },
       ],
     },
     {
-      title: 'Governance & Transparency',
+      title: 'Account & Transparency',
       items: [
-        { to: '/contacts', label: t.nav.contacts, icon: Phone, roles: ['Administrator', 'Panchayat Officer', 'Citizen', 'NGO/CSR Partner'] },
-        { to: '/data-sources', label: t.nav.sources, icon: Database, roles: ['Administrator', 'Panchayat Officer', 'Citizen', 'NGO/CSR Partner'] },
-        { to: '/limitations', label: t.nav.limitations, icon: AlertCircle, roles: ['Administrator', 'Panchayat Officer', 'Citizen', 'NGO/CSR Partner'] },
+        { to: '/login', label: authUser ? 'Account & Session' : 'Login / Register', icon: KeyRound, roles: ALL },
+        { to: '/admin', label: 'Admin & Audit Logs', icon: ShieldAlert, roles: ADMIN },
+        { to: '/contacts', label: t.nav.contacts, icon: Phone, roles: ALL },
+        { to: '/data-sources', label: t.nav.sources, icon: Database, roles: ALL },
+        { to: '/limitations', label: t.nav.limitations, icon: AlertCircle, roles: ALL },
       ],
     },
   ];
@@ -231,18 +249,32 @@ export default function DashboardLayout() {
                 <option value="hi">हिन्दी</option>
               </select>
 
-              {/* Role Selector */}
+              {/* 9-Role Selector */}
               <select
                 aria-label="Role"
                 value={role}
                 onChange={(e) => setRole(e.target.value)}
                 className="text-xs font-semibold bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-slate-700"
               >
-                <option value="Administrator">Administrator</option>
-                <option value="Panchayat Officer">Panchayat Officer</option>
-                <option value="Citizen">Citizen</option>
-                <option value="NGO/CSR Partner">NGO/CSR Partner</option>
+                {ALL.map((r) => (
+                  <option key={r} value={r}>{r}</option>
+                ))}
               </select>
+
+              <button
+                onClick={() => setFontScale((s) => (s === 100 ? 115 : s === 115 ? 130 : 100))}
+                className="btn-secondary text-xs py-1.5 px-2.5"
+                title="Cycle Font Size (100% / 115% / 130%)"
+              >
+                A+ ({fontScale}%)
+              </button>
+              <button
+                onClick={() => setHighContrast((c) => !c)}
+                className={`btn-secondary text-xs py-1.5 px-2 inline-flex items-center gap-1 ${highContrast ? 'bg-slate-900 text-white border-slate-900' : ''}`}
+                title="Toggle High Contrast"
+              >
+                <Eye className="w-3.5 h-3.5" />
+              </button>
 
               <button
                 onClick={() => setServerModalOpen(true)}

@@ -1,5 +1,7 @@
+import secrets
+import time
 from datetime import date
-from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile, File, Query
+from fastapi import APIRouter, Depends, HTTPException, Header, Request, UploadFile, File, Query
 from sqlalchemy.orm import Session
 
 from backend.database.db import get_db, get_database_backend_info
@@ -16,13 +18,25 @@ from backend.ai.prediction import predict_risk
 from backend.ai.resolver import match_resolver
 from backend.ai.evidence import calculate_evidence_confidence
 from backend.ai.reports import generate_village_priority_report
+from backend.ai.decision_lab import simulate_decision_lab, PRESET_SCENARIOS
 from backend.gis.spatial import generate_hotspots
+from backend.services.seed_service import seed_all_data, ensure_governance_extensions
 from backend.services.security import (
-    create_demo_token,
+    ALL_ROLES,
+    create_user_session,
+    dispatch_otp,
+    enforce_panchayat_scope,
+    get_current_user,
+    get_optional_user,
+    hash_password,
+    hash_token,
     rate_limit_guard,
-    require_official_role,
+    record_audit_log,
+    require_admin_user,
+    require_official_user,
     sanitize_issue_for_public,
     validate_upload_filename,
+    verify_password,
 )
 
 router = APIRouter(prefix="/api")
@@ -147,14 +161,258 @@ def health_check(db: Session = Depends(get_db)):
     }
 
 
-@router.post("/auth/login")
-def demo_login(req: schemas.LoginRequest):
+def _serialize_user(u: orm.User) -> dict:
     return {
-        "role": req.role,
-        "token": create_demo_token(req.role),
-        "panchayat_id": req.panchayat_id,
-        "note": "Prototype RBAC session token for demonstration.",
+        "id": u.id,
+        "username": u.username,
+        "display_name": u.display_name,
+        "mobile_number": u.mobile_number,
+        "role_name": u.role_name,
+        "panchayat_id": u.panchayat_id,
+        "department_or_org": u.department_or_org,
+        "assigned_ward": u.assigned_ward,
+        "approval_status": u.approval_status,
+        "preferred_language": u.preferred_language,
     }
+
+
+@router.post("/auth/register")
+def register_user(payload: schemas.RegisterRequest, db: Session = Depends(get_db)):
+    if payload.role_name not in ALL_ROLES:
+        raise HTTPException(status_code=400, detail="Unsupported role.")
+    if payload.role_name == "Super Admin":
+        raise HTTPException(status_code=403, detail="Super Admin accounts cannot be self-registered.")
+
+    clean_mobile = payload.mobile_number.strip()
+    if db.query(orm.User).filter(orm.User.mobile_number == clean_mobile).first():
+        raise HTTPException(status_code=400, detail="Mobile number already registered.")
+
+    requires_approval = payload.role_name not in {"Citizen", "Public Viewer"}
+    approval_status = "Pending" if requires_approval else "Approved"
+    uname = f"user_{clean_mobile[-6:]}_{secrets.token_hex(2)}"
+
+    user = orm.User(
+        username=uname,
+        display_name=payload.display_name.strip(),
+        mobile_number=clean_mobile,
+        password_hash=hash_password(payload.password),
+        role_name=payload.role_name,
+        panchayat_id=payload.panchayat_id,
+        department_or_org=payload.department_or_org,
+        assigned_ward=payload.assigned_ward,
+        approval_status=approval_status,
+        preferred_language=payload.preferred_language,
+        is_active=True,
+        created_at=date.today().isoformat(),
+    )
+    db.add(user)
+    db.flush()
+    record_audit_log(
+        db,
+        actor_role=payload.role_name,
+        action="USER_REGISTERED",
+        panchayat_id=payload.panchayat_id,
+        target_id=str(user.id),
+        details=f"Registered {payload.role_name} ({approval_status})",
+        actor_user_id=user.id,
+    )
+    db.commit()
+    return {
+        "user": _serialize_user(user),
+        "message": "Account created and awaiting Panchayat/Super Admin approval." if requires_approval else "Registration successful.",
+    }
+
+
+@router.post("/auth/request-otp")
+def request_otp(payload: schemas.OtpRequest, db: Session = Depends(get_db)):
+    clean_mobile = payload.mobile_number.strip()
+    otp_code = f"{secrets.randbelow(900000) + 100000}"
+    sent_real = dispatch_otp(clean_mobile, otp_code)
+
+    db.add(orm.OtpChallenge(
+        mobile_number=clean_mobile,
+        purpose=payload.purpose,
+        otp_hash=hash_token(otp_code),
+        expires_at=time.time() + 600.0,
+        attempts_left=5,
+        verified=False,
+        is_dev_simulated=not sent_real,
+    ))
+    db.commit()
+
+    resp = {
+        "mobile_number": clean_mobile,
+        "purpose": payload.purpose,
+        "expires_in_seconds": 600,
+        "dev_simulated_otp": not sent_real,
+        "message": "OTP dispatched via configured provider." if sent_real else "DEVELOPMENT ONLY: No SMS provider configured; simulated OTP generated.",
+    }
+    if not sent_real:
+        resp["dev_otp_code"] = otp_code
+    return resp
+
+
+@router.post("/auth/verify-otp")
+def verify_otp_login(payload: schemas.OtpVerifyRequest, db: Session = Depends(get_db)):
+    clean_mobile = payload.mobile_number.strip()
+    challenge = (
+        db.query(orm.OtpChallenge)
+        .filter(orm.OtpChallenge.mobile_number == clean_mobile, orm.OtpChallenge.verified == False)  # noqa: E712
+        .order_by(orm.OtpChallenge.id.desc())
+        .first()
+    )
+    if not challenge or challenge.expires_at < time.time():
+        raise HTTPException(status_code=400, detail="OTP expired or not requested.")
+    if challenge.attempts_left <= 0:
+        raise HTTPException(status_code=429, detail="Maximum OTP attempts exceeded.")
+    if challenge.otp_hash != hash_token(payload.otp_code.strip()):
+        challenge.attempts_left -= 1
+        db.commit()
+        raise HTTPException(status_code=400, detail="Invalid OTP code.")
+
+    challenge.verified = True
+    user = db.query(orm.User).filter(orm.User.mobile_number == clean_mobile).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="No registered user found for this mobile number.")
+    if user.approval_status != "Approved":
+        db.commit()
+        raise HTTPException(status_code=403, detail=f"Account status is '{user.approval_status}'. Admin approval required.")
+
+    token = create_user_session(db, user)
+    record_audit_log(db, actor_role=user.role_name, action="OTP_LOGIN", panchayat_id=user.panchayat_id, target_id=str(user.id), actor_user_id=user.id)
+    db.commit()
+    return {"access_token": token, "token_type": "bearer", "user": _serialize_user(user)}
+
+
+@router.post("/auth/login-password")
+def password_login(payload: schemas.PasswordLoginRequest, db: Session = Depends(get_db)):
+    ident = payload.identifier.strip()
+    user = (
+        db.query(orm.User)
+        .filter((orm.User.mobile_number == ident) | (orm.User.username == ident))
+        .first()
+    )
+    if not user or not verify_password(payload.password, user.password_hash):
+        raise HTTPException(status_code=401, detail="Invalid credentials.")
+    if user.approval_status != "Approved":
+        raise HTTPException(status_code=403, detail=f"Account status is '{user.approval_status}'. Admin approval required.")
+
+    token = create_user_session(db, user)
+    record_audit_log(db, actor_role=user.role_name, action="PASSWORD_LOGIN", panchayat_id=user.panchayat_id, target_id=str(user.id), actor_user_id=user.id)
+    db.commit()
+    return {"access_token": token, "token_type": "bearer", "user": _serialize_user(user)}
+
+
+@router.post("/auth/recover-password")
+def recover_password(payload: schemas.PasswordRecoverRequest, db: Session = Depends(get_db)):
+    clean_mobile = payload.mobile_number.strip()
+    challenge = (
+        db.query(orm.OtpChallenge)
+        .filter(orm.OtpChallenge.mobile_number == clean_mobile, orm.OtpChallenge.purpose == "recover", orm.OtpChallenge.verified == False)  # noqa: E712
+        .order_by(orm.OtpChallenge.id.desc())
+        .first()
+    )
+    if not challenge or challenge.expires_at < time.time() or challenge.otp_hash != hash_token(payload.otp_code.strip()):
+        raise HTTPException(status_code=400, detail="Invalid or expired recovery OTP.")
+
+    user = db.query(orm.User).filter(orm.User.mobile_number == clean_mobile).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found.")
+
+    challenge.verified = True
+    user.password_hash = hash_password(payload.new_password)
+    record_audit_log(db, actor_role=user.role_name, action="PASSWORD_RECOVERED", panchayat_id=user.panchayat_id, target_id=str(user.id), actor_user_id=user.id)
+    db.commit()
+    return {"status": "password_updated"}
+
+
+@router.post("/auth/logout")
+def logout_session(authorization: str | None = Header(default=None), db: Session = Depends(get_db)):
+    if authorization and authorization.lower().startswith("bearer "):
+        t_hash = hash_token(authorization.split(" ", 1)[1].strip())
+        sess = db.query(orm.UserSession).filter(orm.UserSession.token_hash == t_hash).first()
+        if sess:
+            sess.revoked = True
+            db.commit()
+    return {"status": "logged_out"}
+
+
+@router.get("/auth/me")
+def get_me(user: orm.User = Depends(get_current_user)):
+    return _serialize_user(user)
+
+
+@router.post("/auth/login")
+def demo_login(req: schemas.LoginRequest, db: Session = Depends(get_db)):
+    """Issues a real server-backed session token for a pre-seeded demo persona."""
+    user = (
+        db.query(orm.User)
+        .filter(orm.User.role_name == req.role, orm.User.approval_status == "Approved")
+        .first()
+    )
+    if not user:
+        user = db.query(orm.User).filter(orm.User.role_name == "Citizen").first()
+    token = create_user_session(db, user)
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "user": _serialize_user(user),
+        "note": "Server-backed prototype session token.",
+    }
+
+
+@router.get("/admin/users")
+def list_admin_users(user: orm.User = Depends(require_admin_user), db: Session = Depends(get_db)):
+    q = db.query(orm.User)
+    if user.role_name != "Super Admin" and user.panchayat_id:
+        q = q.filter(orm.User.panchayat_id == user.panchayat_id)
+    return [_serialize_user(u) for u in q.order_by(orm.User.id.desc()).all()]
+
+
+@router.post("/admin/users/{user_id}/approve")
+def approve_user_account(
+    user_id: int,
+    payload: schemas.UserApprovalRequest,
+    admin: orm.User = Depends(require_admin_user),
+    db: Session = Depends(get_db),
+):
+    target = db.query(orm.User).filter(orm.User.id == user_id).first()
+    if not target:
+        raise HTTPException(status_code=404, detail="User not found.")
+    enforce_panchayat_scope(admin, target.panchayat_id)
+    target.approval_status = payload.decision
+    record_audit_log(
+        db,
+        actor_role=admin.role_name,
+        action=f"ACCOUNT_{payload.decision.upper()}",
+        panchayat_id=target.panchayat_id,
+        target_id=str(target.id),
+        details=payload.notes or f"{target.role_name} account set to {payload.decision}",
+        actor_user_id=admin.id,
+    )
+    db.commit()
+    return _serialize_user(target)
+
+
+@router.get("/admin/audit-logs")
+def get_audit_logs(admin: orm.User = Depends(require_admin_user), db: Session = Depends(get_db)):
+    q = db.query(orm.AuditLog)
+    if admin.role_name != "Super Admin" and admin.panchayat_id:
+        q = q.filter(orm.AuditLog.panchayat_id == admin.panchayat_id)
+    rows = q.order_by(orm.AuditLog.id.desc()).limit(100).all()
+    return [
+        {
+            "id": r.id,
+            "actor_user_id": r.actor_user_id,
+            "actor_role": r.actor_role,
+            "panchayat_id": r.panchayat_id,
+            "action": r.action,
+            "target_id": r.target_id,
+            "details": r.details,
+            "created_at": str(r.created_at),
+        }
+        for r in rows
+    ]
 
 
 @router.get("/panchayats")
@@ -164,7 +422,7 @@ def list_panchayats(db: Session = Depends(get_db)):
 
 
 @router.post("/panchayats")
-def add_panchayat(payload: schemas.PanchayatCreate, db: Session = Depends(get_db), _role: str = Depends(require_official_role)):
+def add_panchayat(payload: schemas.PanchayatCreate, db: Session = Depends(get_db), user: orm.User = Depends(require_official_user)):
     slug = "gp-" + payload.name.lower().replace(" ", "-")
     if db.query(orm.Panchayat).filter(orm.Panchayat.id == slug).first():
         raise HTTPException(status_code=400, detail="Panchayat already exists")
@@ -247,8 +505,9 @@ async def import_egramswaraj_csv(
     panchayat_id: str = "gp-moulivakkam",
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
-    _role: str = Depends(require_official_role),
+    user: orm.User = Depends(require_official_user),
 ):
+    enforce_panchayat_scope(user, panchayat_id)
     raw = await file.read()
     text = raw.decode("utf-8", errors="ignore")
     records = parse_egramswaraj_csv(text, panchayat_id=panchayat_id)
@@ -490,26 +749,28 @@ def run_resolver_match(payload: schemas.ResolverMatchRequest, db: Session = Depe
 
 
 @router.post("/resolver-approve")
-def approve_resolver(payload: schemas.ApprovalRequest, db: Session = Depends(get_db), role: str = Depends(require_official_role)):
+def approve_resolver(payload: schemas.ApprovalRequest, db: Session = Depends(get_db), user: orm.User = Depends(require_official_user)):
     issue = db.query(orm.Issue).filter(orm.Issue.issue_id == payload.issue_id).first()
     org = db.query(orm.ResolverOrganisation).filter(orm.ResolverOrganisation.id == payload.organisation_id).first()
     if not issue or not org:
         raise HTTPException(status_code=404, detail="Issue or Resolver Organisation not found")
+    enforce_panchayat_scope(user, issue.panchayat_id)
 
     today = date.today().isoformat()
-    if payload.decision in {"Approve", "Modify"}:
+    if payload.decision in {"Approve", "Modify", "Reassign"}:
         issue.assigned_resolver = org.name
         issue.resolver_track = org.track
         issue.status = "In Progress"
+        reason_txt = f" (Reason: {payload.override_reason})" if payload.override_reason else ""
         issue.timeline = (issue.timeline or []) + [
-            {"stage": "Assigned", "date": today, "note": f"Panchayat approved {org.name} ({org.track} track)"},
+            {"stage": "Assigned", "date": today, "note": f"Panchayat {payload.decision}d {org.name} ({org.track} track){reason_txt}"},
             {"stage": "In Progress", "date": today, "note": "Field action initiated"},
         ]
-        status_msg = "Approved"
+        status_msg = payload.decision
     else:
         status_msg = "Rejected"
         issue.timeline = (issue.timeline or []) + [
-            {"stage": "Review", "date": today, "note": f"Recommendation for {org.name} rejected by Panchayat"},
+            {"stage": "Review", "date": today, "note": f"Recommendation for {org.name} rejected by Panchayat ({payload.override_reason or 'No reason specified'})"},
         ]
 
     db.add(orm.ResolverAssignment(
@@ -519,15 +780,18 @@ def approve_resolver(payload: schemas.ApprovalRequest, db: Session = Depends(get
         track=org.track,
         match_score=90.0,
         approval_status=status_msg,
-        approved_by=role,
+        approved_by=user.display_name,
+        override_reason=payload.override_reason,
     ))
-    db.add(orm.PanchayatAction(
+    record_audit_log(
+        db,
+        actor_role=user.role_name,
+        action=f"RESOLVER_{status_msg.upper()}",
         panchayat_id=issue.panchayat_id,
-        issue_id=issue.issue_id,
-        action_type=f"Resolver {status_msg}",
-        actor_role=role,
-        notes=payload.notes or f"Assigned to {org.name}",
-    ))
+        target_id=issue.issue_id,
+        details=f"Assigned: {org.name} | Reason: {payload.override_reason or payload.notes or 'Standard AI match'}",
+        actor_user_id=user.id,
+    )
     db.commit()
     return {"status": status_msg, "issue_id": issue.issue_id, "assigned_resolver": issue.assigned_resolver, "issue_status": issue.status}
 
@@ -603,10 +867,11 @@ def analyse_evidence(payload: schemas.EvidenceAnalyseRequest, db: Session = Depe
 
 
 @router.post("/verification")
-def verify_resolution(payload: schemas.VerificationRequest, db: Session = Depends(get_db), role: str = Depends(require_official_role)):
+def verify_resolution(payload: schemas.VerificationRequest, db: Session = Depends(get_db), user: orm.User = Depends(require_official_user)):
     issue = db.query(orm.Issue).filter(orm.Issue.issue_id == payload.issue_id).first()
     if not issue:
         raise HTTPException(status_code=404, detail="Issue not found")
+    enforce_panchayat_scope(user, issue.panchayat_id)
     ev = db.query(orm.IssueEvidence).filter(orm.IssueEvidence.issue_id == payload.issue_id).first()
     conf = ev.ai_confidence_score if ev else 91.0
 
@@ -634,9 +899,17 @@ def verify_resolution(payload: schemas.VerificationRequest, db: Session = Depend
         panchayat_id=issue.panchayat_id,
         issue_id=issue.issue_id,
         action_type="Resolution Verified" if payload.approved else "Rework Requested",
-        actor_role=role,
+        actor_role=user.role_name,
         notes=payload.remarks,
     ))
+    record_audit_log(
+        db,
+        actor_role=user.role_name,
+        action="ISSUE_VERIFIED" if payload.approved else "ISSUE_REWORK",
+        panchayat_id=issue.panchayat_id,
+        target_id=issue.issue_id,
+        actor_user_id=user.id,
+    )
     db.commit()
     return {"issue_id": issue.issue_id, "status": issue.status, "verified": payload.approved, "ai_confidence": conf}
 
@@ -867,10 +1140,11 @@ def apply_bounty(payload: schemas.BountyApplyRequest, db: Session = Depends(get_
 
 
 @router.post("/bounties/{bounty_id}/verify")
-def verify_bounty(bounty_id: str, db: Session = Depends(get_db), _role: str = Depends(require_official_role)):
+def verify_bounty(bounty_id: str, db: Session = Depends(get_db), user: orm.User = Depends(require_official_user)):
     b = db.query(orm.Bounty).filter(orm.Bounty.id == bounty_id).first()
     if not b:
         raise HTTPException(status_code=404, detail="Bounty not found")
+    enforce_panchayat_scope(user, b.panchayat_id)
     b.before_after_uploaded = True
     b.verified = True
     b.status = "Verified"
@@ -879,5 +1153,179 @@ def verify_bounty(bounty_id: str, db: Session = Depends(get_db), _role: str = De
     return {"status": "Verified", "bounty_id": b.id}
 
 
+@router.post("/demo/reset")
+def reset_demo_database(user: orm.User = Depends(require_admin_user), db: Session = Depends(get_db)):
+    res = seed_all_data(db, force_reset=True)
+    ensure_governance_extensions(db)
+    return res
 
+
+# ---------- MERI PANCHAYAT GOVERNANCE & SLA ENDPOINTS ----------
+
+@router.get("/gram-sabha")
+def list_gram_sabha(panchayat_id: str = Query(default="gp-moulivakkam"), db: Session = Depends(get_db)):
+    rows = db.query(orm.GramSabhaMeeting).filter(orm.GramSabhaMeeting.panchayat_id == panchayat_id).order_by(orm.GramSabhaMeeting.id.desc()).all()
+    return [
+        {
+            "id": r.id, "panchayat_id": r.panchayat_id, "title": r.title,
+            "meeting_date": r.meeting_date, "venue": r.venue, "agenda": r.agenda,
+            "minutes_summary": r.minutes_summary, "status": r.status, "data_type": r.data_type,
+        }
+        for r in rows
+    ]
+
+
+@router.post("/gram-sabha")
+def create_gram_sabha(payload: schemas.GramSabhaCreateRequest, user: orm.User = Depends(require_official_user), db: Session = Depends(get_db)):
+    enforce_panchayat_scope(user, payload.panchayat_id)
+    row = orm.GramSabhaMeeting(
+        panchayat_id=payload.panchayat_id,
+        title=payload.title,
+        meeting_date=payload.meeting_date,
+        venue=payload.venue,
+        agenda=payload.agenda,
+        minutes_summary=payload.minutes_summary,
+        status="Completed" if payload.minutes_summary else "Scheduled",
+        data_type="user_submitted",
+    )
+    db.add(row)
+    record_audit_log(db, actor_role=user.role_name, action="GRAM_SABHA_CREATED", panchayat_id=payload.panchayat_id, details=payload.title, actor_user_id=user.id)
+    db.commit()
+    return {"id": row.id, "status": row.status}
+
+
+@router.get("/gpdp-suggestions")
+def list_gpdp_suggestions(panchayat_id: str = Query(default="gp-moulivakkam"), db: Session = Depends(get_db)):
+    rows = db.query(orm.GpdpSuggestion).filter(orm.GpdpSuggestion.panchayat_id == panchayat_id).order_by(orm.GpdpSuggestion.id.desc()).all()
+    return [
+        {
+            "id": r.id, "panchayat_id": r.panchayat_id, "ward_label": r.ward_label,
+            "sector": r.sector, "title": r.title, "description": r.description,
+            "status": r.status, "created_at": r.created_at,
+        }
+        for r in rows
+    ]
+
+
+@router.post("/gpdp-suggestions")
+def create_gpdp_suggestion(payload: schemas.GpdpSuggestionCreateRequest, user: orm.User | None = Depends(get_optional_user), db: Session = Depends(get_db)):
+    row = orm.GpdpSuggestion(
+        panchayat_id=payload.panchayat_id,
+        ward_label=payload.ward_label,
+        sector=payload.sector,
+        title=payload.title,
+        description=payload.description,
+        submitted_by_user_id=user.id if user else None,
+        status="Submitted",
+        created_at=date.today().isoformat(),
+    )
+    db.add(row)
+    db.commit()
+    return {"id": row.id, "status": row.status}
+
+
+@router.get("/announcements")
+def list_announcements(panchayat_id: str = Query(default="gp-moulivakkam"), db: Session = Depends(get_db)):
+    rows = db.query(orm.Announcement).filter(orm.Announcement.panchayat_id == panchayat_id).order_by(orm.Announcement.id.desc()).all()
+    return [
+        {"id": r.id, "panchayat_id": r.panchayat_id, "title": r.title, "category": r.category, "body": r.body, "published_date": r.published_date, "data_type": r.data_type}
+        for r in rows
+    ]
+
+
+@router.post("/announcements")
+def create_announcement(payload: schemas.AnnouncementCreateRequest, user: orm.User = Depends(require_official_user), db: Session = Depends(get_db)):
+    enforce_panchayat_scope(user, payload.panchayat_id)
+    row = orm.Announcement(
+        panchayat_id=payload.panchayat_id,
+        title=payload.title,
+        category=payload.category,
+        body=payload.body,
+        published_date=date.today().isoformat(),
+        data_type="user_submitted",
+    )
+    db.add(row)
+    db.commit()
+    return {"id": row.id}
+
+
+@router.get("/assets")
+def list_assets(panchayat_id: str = Query(default="gp-moulivakkam"), db: Session = Depends(get_db)):
+    rows = db.query(orm.PanchayatAsset).filter(orm.PanchayatAsset.panchayat_id == panchayat_id).all()
+    return [
+        {"id": r.id, "panchayat_id": r.panchayat_id, "asset_name": r.asset_name, "asset_type": r.asset_type, "ward_label": r.ward_label, "condition": r.condition, "data_type": r.data_type}
+        for r in rows
+    ]
+
+
+@router.get("/works/{work_id}/feedback")
+def list_work_feedback(work_id: str, db: Session = Depends(get_db)):
+    rows = db.query(orm.WorkFeedback).filter(orm.WorkFeedback.work_id == work_id).order_by(orm.WorkFeedback.id.desc()).all()
+    return [{"id": r.id, "rating": r.rating, "comment": r.comment, "created_at": r.created_at} for r in rows]
+
+
+@router.post("/works/{work_id}/feedback")
+def submit_work_feedback(work_id: str, payload: schemas.WorkFeedbackCreateRequest, user: orm.User | None = Depends(get_optional_user), db: Session = Depends(get_db)):
+    wk = db.query(orm.GovernmentWork).filter(orm.GovernmentWork.work_id == work_id).first()
+    if not wk:
+        raise HTTPException(status_code=404, detail="Work not found.")
+    row = orm.WorkFeedback(
+        work_id=work_id,
+        panchayat_id=wk.panchayat_id,
+        user_id=user.id if user else None,
+        rating=payload.rating,
+        comment=payload.comment,
+        created_at=date.today().isoformat(),
+    )
+    db.add(row)
+    db.commit()
+    return {"id": row.id, "status": "feedback_recorded"}
+
+
+@router.get("/sla-summary")
+def get_sla_summary(panchayat_id: str = Query(default="gp-moulivakkam"), db: Session = Depends(get_db)):
+    issues = db.query(orm.Issue).filter(orm.Issue.panchayat_id == panchayat_id, orm.Issue.status != "Resolved").all()
+    overdue = [i for i in issues if (i.days_pending or 0) * 24 > (i.sla_hours or 72)]
+    return {
+        "panchayat_id": panchayat_id,
+        "active_issues": len(issues),
+        "overdue_sla_count": len(overdue),
+        "overdue_issues": [
+            {"issue_id": i.issue_id, "category": i.category, "ward_label": i.ward_label, "days_pending": i.days_pending, "sla_hours": i.sla_hours}
+            for i in overdue[:15]
+        ],
+    }
+
+
+# ---------- DECISIONLAB ENDPOINTS ----------
+
+@router.get("/decisionlab/scenarios")
+def list_decisionlab_scenarios():
+    return PRESET_SCENARIOS
+
+
+@router.get("/decisionlab/scenarios/{scenario_id}")
+def get_decisionlab_scenario(scenario_id: str):
+    for s in PRESET_SCENARIOS:
+        if s["id"] == scenario_id:
+            return s
+    raise HTTPException(status_code=404, detail="Scenario not found")
+
+
+@router.post("/decisionlab/simulate")
+def run_decisionlab_simulation(payload: schemas.DecisionLabSimulateRequest, db: Session = Depends(get_db)):
+    open_cnt = (
+        db.query(orm.Issue)
+        .filter(orm.Issue.panchayat_id == payload.panchayat_id, orm.Issue.category == payload.category, orm.Issue.status != "Resolved")
+        .count()
+    )
+    return simulate_decision_lab(
+        panchayat_id=payload.panchayat_id,
+        category=payload.category,
+        ward_label=payload.ward_label,
+        budget_inr=payload.budget_inr,
+        workforce_count=payload.workforce_count,
+        implementation_days=payload.implementation_days,
+        baseline_open_count=open_cnt,
+    )
 

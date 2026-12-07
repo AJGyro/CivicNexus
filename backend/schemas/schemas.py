@@ -37,7 +37,8 @@ class ResolverMatchRequest(BaseModel):
 class ApprovalRequest(BaseModel):
     issue_id: str
     organisation_id: str
-    decision: str = Field(default="Approve", pattern="^(Approve|Modify|Reject)$")
+    decision: str = Field(default="Approve", pattern="^(Approve|Modify|Reject|Reassign)$")
+    override_reason: Optional[str] = Field(default=None, max_length=500)
     notes: Optional[str] = None
 
 
@@ -90,6 +91,81 @@ class BountyApplyRequest(BaseModel):
 
 
 class LoginRequest(BaseModel):
-    role: str = Field(default="Administrator", pattern="^(Citizen|Panchayat Officer|NGO/CSR Partner|Administrator)$")
+    role: str = Field(default="Citizen")
     panchayat_id: str = "gp-moulivakkam"
+
+
+class RegisterRequest(BaseModel):
+    display_name: str = Field(..., min_length=2, max_length=128)
+    mobile_number: str = Field(..., min_length=8, max_length=20)
+    password: str = Field(..., min_length=6, max_length=128)
+    role_name: str = Field(default="Citizen")
+    panchayat_id: str = Field(default="gp-moulivakkam")
+    department_or_org: Optional[str] = Field(default=None, max_length=128)
+    assigned_ward: Optional[str] = Field(default=None, max_length=64)
+    preferred_language: str = Field(default="en", pattern="^(en|ta|hi)$")
+
+
+class PasswordLoginRequest(BaseModel):
+    identifier: str = Field(..., min_length=3, max_length=128)
+    password: str = Field(..., min_length=4, max_length=128)
+
+
+class OtpRequest(BaseModel):
+    mobile_number: str = Field(..., min_length=8, max_length=20)
+    purpose: str = Field(default="login", pattern="^(login|register|recover)$")
+
+
+class OtpVerifyRequest(BaseModel):
+    mobile_number: str = Field(..., min_length=8, max_length=20)
+    otp_code: str = Field(..., min_length=4, max_length=8)
+
+
+class PasswordRecoverRequest(BaseModel):
+    mobile_number: str = Field(..., min_length=8, max_length=20)
+    otp_code: str = Field(..., min_length=4, max_length=8)
+    new_password: str = Field(..., min_length=6, max_length=128)
+
+
+class UserApprovalRequest(BaseModel):
+    decision: str = Field(..., pattern="^(Approved|Rejected)$")
+    notes: Optional[str] = None
+
+
+class GramSabhaCreateRequest(BaseModel):
+    panchayat_id: str = "gp-moulivakkam"
+    title: str = Field(..., min_length=3, max_length=200)
+    meeting_date: str = Field(..., min_length=8, max_length=32)
+    venue: str = Field(..., min_length=2, max_length=200)
+    agenda: str = Field(..., min_length=5, max_length=2000)
+    minutes_summary: Optional[str] = None
+
+
+class GpdpSuggestionCreateRequest(BaseModel):
+    panchayat_id: str = "gp-moulivakkam"
+    ward_label: str = "Ward 3"
+    sector: str = "Drainage"
+    title: str = Field(..., min_length=3, max_length=200)
+    description: str = Field(..., min_length=5, max_length=2000)
+
+
+class AnnouncementCreateRequest(BaseModel):
+    panchayat_id: str = "gp-moulivakkam"
+    title: str = Field(..., min_length=3, max_length=200)
+    category: str = Field(default="Notice", max_length=64)
+    body: str = Field(..., min_length=5, max_length=2000)
+
+
+class WorkFeedbackCreateRequest(BaseModel):
+    rating: int = Field(..., ge=1, le=5)
+    comment: Optional[str] = Field(default=None, max_length=500)
+
+
+class DecisionLabSimulateRequest(BaseModel):
+    panchayat_id: str = "gp-moulivakkam"
+    category: str = "Drainage"
+    ward_label: str = "Ward 3"
+    budget_inr: float = Field(..., gt=0, le=50000000)
+    workforce_count: int = Field(..., ge=1, le=500)
+    implementation_days: int = Field(..., ge=1, le=365)
 

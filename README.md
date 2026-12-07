@@ -128,16 +128,13 @@ Interactive Swagger/OpenAPI docs available at `http://localhost:8000/docs`. Key 
 
 ### Backend (FastAPI + SQLite Fallback)
 ```bash
-cd civicnexus
-pip install -r backend/requirements.txt
-python scripts/seed_database.py
-uvicorn backend.main:app --reload --port 8000
+cd "c:\SIT rural internship\civicnexus"
+C:\Users\johne\AppData\Local\Python\pythoncore-3.15-64\python.exe -m uvicorn backend.main:app --reload --port 8000
 ```
 
 ### Frontend (React + Vite)
 ```bash
-cd civicnexus/frontend
-npm install
+cd "c:\SIT rural internship\civicnexus\frontend"
 npm run dev
 ```
 Open `http://localhost:5173`. Vite automatically proxies `/api/*` to `http://127.0.0.1:8000`.

@@ -12,14 +12,23 @@ export function setApiBaseUrl(url) {
   }
 }
 
-function getRoleHeader() {
-  return localStorage.getItem('civicnexus_role') || 'Administrator';
+export function getAuthToken() {
+  return localStorage.getItem('civicnexus_token') || '';
+}
+
+export function setAuthToken(token) {
+  if (!token) {
+    localStorage.removeItem('civicnexus_token');
+  } else {
+    localStorage.setItem('civicnexus_token', token);
+  }
 }
 
 async function request(path, options = {}) {
   const base = getApiBaseUrl();
+  const token = getAuthToken();
   const headers = {
-    'X-Civic-Role': getRoleHeader(),
+    ...(token ? { Authorization: `Bearer ${token}` } : undefined),
     ...(options.body instanceof FormData ? undefined : { 'Content-Type': 'application/json' }),
     ...options.headers,
   };
@@ -40,8 +49,23 @@ async function request(path, options = {}) {
 
 export const api = {
   getHealth: () => request('/api/health'),
+  registerUser: (payload) => request('/api/auth/register', { method: 'POST', body: JSON.stringify(payload) }),
+  requestOtp: (mobile_number, purpose = 'login') =>
+    request('/api/auth/request-otp', { method: 'POST', body: JSON.stringify({ mobile_number, purpose }) }),
+  verifyOtpLogin: (mobile_number, otp_code) =>
+    request('/api/auth/verify-otp', { method: 'POST', body: JSON.stringify({ mobile_number, otp_code }) }),
+  passwordLogin: (identifier, password) =>
+    request('/api/auth/login-password', { method: 'POST', body: JSON.stringify({ identifier, password }) }),
+  recoverPassword: (mobile_number, otp_code, new_password) =>
+    request('/api/auth/recover-password', { method: 'POST', body: JSON.stringify({ mobile_number, otp_code, new_password }) }),
+  logout: () => request('/api/auth/logout', { method: 'POST' }),
+  getMe: () => request('/api/auth/me'),
   loginRole: (role, panchayatId) =>
     request('/api/auth/login', { method: 'POST', body: JSON.stringify({ role, panchayat_id: panchayatId }) }),
+  getAdminUsers: () => request('/api/admin/users'),
+  approveUser: (userId, decision, notes) =>
+    request(`/api/admin/users/${userId}/approve`, { method: 'POST', body: JSON.stringify({ decision, notes }) }),
+  getAuditLogs: () => request('/api/admin/audit-logs'),
   getPanchayats: () => request('/api/panchayats'),
   createPanchayat: (payload) =>
     request('/api/panchayats', { method: 'POST', body: JSON.stringify(payload) }),
@@ -93,4 +117,18 @@ export const api = {
   createBounty: (payload) => request('/api/bounties', { method: 'POST', body: JSON.stringify(payload) }),
   applyBounty: (payload) => request('/api/bounties/apply', { method: 'POST', body: JSON.stringify(payload) }),
   verifyBounty: (bountyId) => request(`/api/bounties/${encodeURIComponent(bountyId)}/verify`, { method: 'POST' }),
+  getGramSabha: (panchayatId) => request(`/api/gram-sabha?panchayat_id=${encodeURIComponent(panchayatId)}`),
+  createGramSabha: (payload) => request('/api/gram-sabha', { method: 'POST', body: JSON.stringify(payload) }),
+  getGpdpSuggestions: (panchayatId) => request(`/api/gpdp-suggestions?panchayat_id=${encodeURIComponent(panchayatId)}`),
+  createGpdpSuggestion: (payload) => request('/api/gpdp-suggestions', { method: 'POST', body: JSON.stringify(payload) }),
+  getAnnouncements: (panchayatId) => request(`/api/announcements?panchayat_id=${encodeURIComponent(panchayatId)}`),
+  createAnnouncement: (payload) => request('/api/announcements', { method: 'POST', body: JSON.stringify(payload) }),
+  getAssets: (panchayatId) => request(`/api/assets?panchayat_id=${encodeURIComponent(panchayatId)}`),
+  getWorkFeedback: (workId) => request(`/api/works/${encodeURIComponent(workId)}/feedback`),
+  submitWorkFeedback: (workId, payload) =>
+    request(`/api/works/${encodeURIComponent(workId)}/feedback`, { method: 'POST', body: JSON.stringify(payload) }),
+  getSlaSummary: (panchayatId) => request(`/api/sla-summary?panchayat_id=${encodeURIComponent(panchayatId)}`),
+  getDecisionLabScenarios: () => request('/api/decisionlab/scenarios'),
+  simulateDecisionLab: (payload) =>
+    request('/api/decisionlab/simulate', { method: 'POST', body: JSON.stringify(payload) }),
 };

@@ -37,7 +37,7 @@ const formatINR = (val) => {
 };
 
 export default function OverviewPage() {
-  const { dashboard, loading, setDemoOpen } = useCivic();
+  const { dashboard, loading } = useCivic();
 
   if (loading || !dashboard) {
     return <div className="card p-8 text-sm text-slate-500">Loading Panchayat baseline & AI analytics...</div>;
@@ -77,9 +77,12 @@ export default function OverviewPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <button onClick={() => setDemoOpen(true)} className="btn-primary text-xs">
-            LAUNCH CIVICNEXUS DEMO
-          </button>
+          <Link to="/decisionlab" className="btn-primary text-xs">
+            DecisionLab Simulator
+          </Link>
+          <Link to="/governance" className="btn-secondary text-xs">
+            Governance Hub
+          </Link>
           <Link to="/citizen" className="btn-secondary text-xs">
             Citizen Portal
           </Link>
