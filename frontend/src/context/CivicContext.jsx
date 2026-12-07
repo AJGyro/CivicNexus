@@ -1,5 +1,5 @@
 import { createContext, useContext, useState, useEffect, useCallback } from 'react';
-import { api } from '../services/api';
+import { api, getAuthToken, setAuthToken } from '../services/api';
 import en from '../locales/en.json';
 import ta from '../locales/ta.json';
 import hi from '../locales/hi.json';
@@ -14,10 +14,14 @@ export function CivicProvider({ children }) {
   const [dashboard, setDashboard] = useState(null);
   const [loading, setLoading] = useState(true);
   const [backendError, setBackendError] = useState(null);
-  const [role, setRoleState] = useState(() => localStorage.getItem('civicnexus_role') || 'Administrator');
+
+  const [authUser, setAuthUser] = useState(null);
+  const [role, setRoleState] = useState(() => localStorage.getItem('civicnexus_role') || 'Public Viewer');
   const [lang, setLang] = useState('en');
+  const [fontScale, setFontScale] = useState(100);
+  const [highContrast, setHighContrast] = useState(false);
+
   const [toasts, setToasts] = useState([]);
-  const [demoOpen, setDemoOpen] = useState(false);
   const [addPanchayatOpen, setAddPanchayatOpen] = useState(false);
   const [refreshTick, setRefreshTick] = useState(0);
 
@@ -29,19 +33,60 @@ export function CivicProvider({ children }) {
     }, 4200);
   }, []);
 
+  const applySession = useCallback((token, user) => {
+    setAuthToken(token);
+    setAuthUser(user);
+    if (user?.role_name) {
+      localStorage.setItem('civicnexus_role', user.role_name);
+      setRoleState(user.role_name);
+    }
+    if (user?.panchayat_id && user.role_name !== 'Super Admin') {
+      setSelectedPanchayatId(user.panchayat_id);
+    }
+  }, []);
+
   const setRole = useCallback(
     async (nextRole) => {
-      localStorage.setItem('civicnexus_role', nextRole);
-      setRoleState(nextRole);
       try {
-        await api.loginRole(nextRole, selectedPanchayatId);
+        const res = await api.loginRole(nextRole, selectedPanchayatId);
+        applySession(res.access_token, res.user);
+        addToast(`Authenticated as ${res.user.display_name} (${res.user.role_name})`, 'info');
       } catch {
-        // ignore if offline
+        localStorage.setItem('civicnexus_role', nextRole);
+        setRoleState(nextRole);
       }
-      addToast(`Active view switched to: ${nextRole}`, 'info');
     },
-    [selectedPanchayatId, addToast]
+    [selectedPanchayatId, applySession, addToast]
   );
+
+  const logout = useCallback(async () => {
+    try {
+      await api.logout();
+    } catch {
+      // ignore
+    }
+    setAuthToken('');
+    setAuthUser(null);
+    localStorage.setItem('civicnexus_role', 'Public Viewer');
+    setRoleState('Public Viewer');
+    addToast('Logged out safely', 'info');
+  }, [addToast]);
+
+  // Restore session if token exists
+  useEffect(() => {
+    if (getAuthToken()) {
+      api
+        .getMe()
+        .then((u) => {
+          setAuthUser(u);
+          setRoleState(u.role_name);
+        })
+        .catch(() => {
+          setAuthToken('');
+          setAuthUser(null);
+        });
+    }
+  }, []);
 
   const loadCore = useCallback(async () => {
     setLoading(true);
@@ -68,16 +113,6 @@ export function CivicProvider({ children }) {
     setRefreshTick((t) => t + 1);
   }, []);
 
-  const handleResetDemo = useCallback(async () => {
-    try {
-      await api.resetDemo();
-      addToast('Database reset to verified official baseline + 380 synthetic prototype records', 'success');
-      triggerRefresh();
-    } catch (err) {
-      addToast(`Reset failed: ${err.message}`, 'error');
-    }
-  }, [addToast, triggerRefresh]);
-
   const t = LOCALES[lang] || LOCALES.en;
   const currentPanchayat = panchayats.find((p) => p.id === selectedPanchayatId) || dashboard?.panchayat || null;
 
@@ -91,23 +126,32 @@ export function CivicProvider({ children }) {
         dashboard,
         loading,
         backendError,
+        authUser,
+        applySession,
+        logout,
         role,
         setRole,
         lang,
         setLang,
+        fontScale,
+        setFontScale,
+        highContrast,
+        setHighContrast,
         t,
         toasts,
         addToast,
-        demoOpen,
-        setDemoOpen,
         addPanchayatOpen,
         setAddPanchayatOpen,
         refreshTick,
         triggerRefresh,
-        handleResetDemo,
       }}
     >
-      {children}
+      <div
+        style={{ fontSize: `${fontScale}%` }}
+        className={highContrast ? 'contrast-125 saturate-150' : ''}
+      >
+        {children}
+      </div>
     </CivicContext.Provider>
   );
 }
@@ -117,4 +161,3 @@ export function useCivic() {
   if (!ctx) throw new Error('useCivic must be used inside CivicProvider');
   return ctx;
 }
-

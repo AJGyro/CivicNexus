@@ -12,6 +12,7 @@ export default function ResolverMatchingPage() {
   const [selectedIssueId, setSelectedIssueId] = useState(searchParams.get('issue') || '');
   const [matchResult, setMatchResult] = useState(null);
   const [loadingMatch, setLoadingMatch] = useState(false);
+  const [overrideReason, setOverrideReason] = useState('');
 
   useEffect(() => {
     api.getIssues(selectedPanchayatId).then((list) => {
@@ -37,13 +38,19 @@ export default function ResolverMatchingPage() {
   }, [selectedIssueId, addToast]);
 
   const handleDecision = async (orgId, decision) => {
+    if ((decision === 'Reject' || decision === 'Reassign') && !overrideReason.trim()) {
+      addToast('Please enter an override / reassignment reason for the audit log.', 'warning');
+      return;
+    }
     try {
       const res = await api.approveResolver({
         issue_id: selectedIssueId,
         organisation_id: orgId,
         decision,
+        override_reason: overrideReason.trim() || null,
       });
       addToast(`${decision}: ${selectedIssueId} → ${res.assigned_resolver || res.status}`, 'success');
+      setOverrideReason('');
       triggerRefresh();
     } catch (err) {
       addToast(err.message, 'error');
@@ -131,9 +138,35 @@ export default function ResolverMatchingPage() {
                 </div>
 
                 <div className="p-3 rounded-xl bg-civic-50 border border-civic-200 flex items-center justify-between">
-                  <span className="text-xs font-bold text-civic-900">Match Score</span>
+                  <div>
+                    <span className="text-xs font-bold text-civic-900 block">Match Score</span>
+                    <span className="text-[11px] text-civic-700">{matchResult.best_match.estimated_response_category}</span>
+                  </div>
                   <span className="text-2xl font-extrabold text-civic-700">{matchResult.best_match.match_score}%</span>
                 </div>
+
+                {matchResult.best_match.scoring_factors && (
+                  <div className="space-y-1.5 text-[11px]">
+                    {Object.entries(matchResult.best_match.scoring_factors).map(([k, v]) => (
+                      <div key={k}>
+                        <div className="flex justify-between capitalize">
+                          <span className="text-slate-600">{k.replace(/_/g, ' ')}</span>
+                          <span className="font-bold">{v}%</span>
+                        </div>
+                        <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
+                          <div className="h-full bg-civic-600" style={{ width: `${v}%` }} />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <input
+                  value={overrideReason}
+                  onChange={(e) => setOverrideReason(e.target.value)}
+                  placeholder="Override / reassignment reason (required for Reject/Reassign)"
+                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
+                />
 
                 <div className="space-y-1.5">
                   <div className="text-xs font-bold text-slate-700">Why?</div>

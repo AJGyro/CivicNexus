@@ -34,6 +34,15 @@ def match_resolver(issue: dict, organisations: list[dict]) -> dict:
                 "category_type": o["category_type"],
                 "track": "EMERGENCY",
                 "match_score": 96.0,
+                "estimated_response_category": "Immediate (< 2 hours)",
+                "scoring_factors": {
+                    "category_fit": 100,
+                    "geographic_coverage": 95,
+                    "previous_success": 95,
+                    "response_speed": 99,
+                    "available_capacity": 95,
+                    "eligibility_authorization": 100,
+                },
                 "reasons": [
                     "Immediate emergency threat detected",
                     "Emergency track bypasses standard resolver queue",
@@ -96,6 +105,17 @@ def match_resolver(issue: dict, organisations: list[dict]) -> dict:
             "category_type": org["category_type"],
             "track": org["track"],
             "match_score": score,
+            "estimated_response_category": (
+                "Statutory (24–72 hours)" if org["track"] == "STATUTORY" else "Support Partner (3–7 days)"
+            ),
+            "scoring_factors": {
+                "category_fit": round(cat_fit * 100),
+                "geographic_coverage": round(geo_cov * 100),
+                "previous_success": round(past_success * 100),
+                "response_speed": round(resp_speed * 100),
+                "available_capacity": round(capacity * 100),
+                "eligibility_authorization": round(consent * 100),
+            },
             "reasons": reasons,
             "approval_status": "Awaiting Panchayat Approval",
             "label_tag": "Official Panchayat Body" if org["track"] == "STATUTORY" else org.get("label_tag", "PROTOTYPE ORGANISATION"),

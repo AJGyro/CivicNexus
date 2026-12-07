@@ -15,9 +15,53 @@ class User(Base):
     id = Column(Integer, primary_key=True, index=True)
     username = Column(String(64), unique=True, nullable=False)
     display_name = Column(String(128), nullable=False)
+    mobile_number = Column(String(32), unique=True, index=True, nullable=True)
+    email = Column(String(128), nullable=True)
+    password_hash = Column(String(256), nullable=True)
     role_name = Column(String(64), nullable=False, default="Citizen")
     panchayat_id = Column(String(64), nullable=True)
+    department_or_org = Column(String(128), nullable=True)
+    assigned_ward = Column(String(64), nullable=True)
+    approval_status = Column(String(32), default="Approved")  # Pending | Approved | Rejected
+    preferred_language = Column(String(16), default="en")
     is_active = Column(Boolean, default=True)
+    created_at = Column(String(64), nullable=True)
+
+
+class UserSession(Base):
+    __tablename__ = "user_sessions"
+    id = Column(Integer, primary_key=True, index=True)
+    token_hash = Column(String(128), unique=True, index=True, nullable=False)
+    user_id = Column(Integer, ForeignKey("users.id"), index=True, nullable=False)
+    role_name = Column(String(64), nullable=False)
+    panchayat_id = Column(String(64), nullable=True)
+    expires_at = Column(Float, nullable=False)
+    revoked = Column(Boolean, default=False)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+
+class OtpChallenge(Base):
+    __tablename__ = "otp_challenges"
+    id = Column(Integer, primary_key=True, index=True)
+    mobile_number = Column(String(32), index=True, nullable=False)
+    purpose = Column(String(32), default="login")  # login | register | recover
+    otp_hash = Column(String(128), nullable=False)
+    expires_at = Column(Float, nullable=False)
+    attempts_left = Column(Integer, default=5)
+    verified = Column(Boolean, default=False)
+    is_dev_simulated = Column(Boolean, default=True)
+
+
+class AuditLog(Base):
+    __tablename__ = "audit_logs"
+    id = Column(Integer, primary_key=True, index=True)
+    actor_user_id = Column(Integer, nullable=True)
+    actor_role = Column(String(64), nullable=False)
+    panchayat_id = Column(String(64), nullable=True)
+    action = Column(String(128), nullable=False)
+    target_id = Column(String(128), nullable=True)
+    details = Column(Text, nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
 
 
 class Panchayat(Base):
@@ -153,6 +197,8 @@ class Issue(Base):
     reporter_alias = Column(String(64), default="Citizen (Anonymised)")
     consent_given = Column(Boolean, default=True)
     is_sensitive = Column(Boolean, default=False)
+    sla_hours = Column(Integer, default=72)
+    escalated = Column(Boolean, default=False)
     data_type = Column(String(32), default="synthetic", nullable=False)
     source_name = Column(String(256), default="CIVICNEXUS Synthetic Complaint Dataset")
     verification_status = Column(String(64), default="synthetic")
@@ -258,6 +304,7 @@ class ResolverAssignment(Base):
     reasons = Column(JSON, default=list)
     approval_status = Column(String(64), default="Awaiting Panchayat Approval")
     approved_by = Column(String(128), nullable=True)
+    override_reason = Column(Text, nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
 
@@ -376,4 +423,63 @@ class EmergencyContact(Base):
     scope = Column(String(128), nullable=False)
     verified = Column(Boolean, default=True)
     notes = Column(String(256), nullable=True)
+
+
+class GramSabhaMeeting(Base):
+    __tablename__ = "gram_sabha_meetings"
+    id = Column(Integer, primary_key=True, index=True)
+    panchayat_id = Column(String(64), index=True, nullable=False)
+    title = Column(String(200), nullable=False)
+    meeting_date = Column(String(32), nullable=False)
+    venue = Column(String(200), nullable=False)
+    agenda = Column(Text, nullable=False)
+    minutes_summary = Column(Text, nullable=True)
+    status = Column(String(32), default="Scheduled")  # Scheduled | Completed
+    data_type = Column(String(32), default="synthetic")
+
+
+class GpdpSuggestion(Base):
+    __tablename__ = "gpdp_suggestions"
+    id = Column(Integer, primary_key=True, index=True)
+    panchayat_id = Column(String(64), index=True, nullable=False)
+    ward_label = Column(String(64), nullable=False)
+    sector = Column(String(64), nullable=False)
+    title = Column(String(200), nullable=False)
+    description = Column(Text, nullable=False)
+    submitted_by_user_id = Column(Integer, nullable=True)
+    status = Column(String(32), default="Submitted")  # Submitted | Under Review | Shortlisted | Deferred
+    created_at = Column(String(32), nullable=False)
+
+
+class Announcement(Base):
+    __tablename__ = "announcements"
+    id = Column(Integer, primary_key=True, index=True)
+    panchayat_id = Column(String(64), index=True, nullable=False)
+    title = Column(String(200), nullable=False)
+    category = Column(String(64), default="Notice")
+    body = Column(Text, nullable=False)
+    published_date = Column(String(32), nullable=False)
+    data_type = Column(String(32), default="synthetic")
+
+
+class PanchayatAsset(Base):
+    __tablename__ = "panchayat_assets"
+    id = Column(Integer, primary_key=True, index=True)
+    panchayat_id = Column(String(64), index=True, nullable=False)
+    asset_name = Column(String(200), nullable=False)
+    asset_type = Column(String(64), nullable=False)
+    ward_label = Column(String(64), nullable=False)
+    condition = Column(String(64), default="Functional")
+    data_type = Column(String(32), default="synthetic")
+
+
+class WorkFeedback(Base):
+    __tablename__ = "work_feedbacks"
+    id = Column(Integer, primary_key=True, index=True)
+    work_id = Column(String(64), index=True, nullable=False)
+    panchayat_id = Column(String(64), index=True, nullable=False)
+    user_id = Column(Integer, nullable=True)
+    rating = Column(Integer, nullable=False)  # 1..5
+    comment = Column(Text, nullable=True)
+    created_at = Column(String(32), nullable=False)
 

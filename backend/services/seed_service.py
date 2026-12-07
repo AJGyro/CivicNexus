@@ -11,6 +11,7 @@ from backend.ai.classifier import classify_problem
 from backend.ai.priority import calculate_priority
 from backend.ai.recurrence import detect_recurring_problems
 from backend.ai.prediction import predict_risk
+from backend.services.security import ALL_ROLES, hash_password
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
 METADATA_DIR = BASE_DIR / "data" / "metadata"
@@ -33,8 +34,10 @@ ORGANISATIONS_SEED = [
      "expertise": ["Education", "Health", "Welfare"], "geographic_coverage": "Kundrathur Block", "past_success": 0.84, "response_speed": 0.80, "capacity": 0.78, "label_tag": "PROTOTYPE ORGANISATION"},
     {"id": "org-csr-infra", "name": "Chennai Corridor CSR Rural Initiative", "category_type": "CSR Partner", "track": "SUPPORT",
      "expertise": ["Livelihood", "Education", "Infrastructure", "Sanitation"], "geographic_coverage": "Kancheepuram District", "past_success": 0.81, "response_speed": 0.72, "capacity": 0.86, "label_tag": "PROTOTYPE ORGANISATION"},
-    {"id": "org-community", "name": "Village Youth & Community Volunteers", "category_type": "Community Organisation", "track": "SUPPORT",
+    {"id": "org-community", "name": "Village Youth & Community Volunteers", "category_type": "Community Partner", "track": "SUPPORT",
      "expertise": ["Waste", "Sanitation", "Livelihood"], "geographic_coverage": "All Wards (Local)", "past_success": 0.79, "response_speed": 0.88, "capacity": 0.80, "label_tag": "PROTOTYPE ORGANISATION"},
+    {"id": "org-charity-aid", "name": "Kancheepuram Grama Seva Charity", "category_type": "Charity", "track": "SUPPORT",
+     "expertise": ["Education", "Health", "Welfare"], "geographic_coverage": "Kundrathur & Kancheepuram", "past_success": 0.83, "response_speed": 0.79, "capacity": 0.82, "label_tag": "PROTOTYPE ORGANISATION"},
     {"id": "org-emerg-108", "name": "108 Emergency Ambulance & Trauma Response", "category_type": "Government Department", "track": "EMERGENCY",
      "expertise": ["Health", "Public Safety"], "geographic_coverage": "Tamil Nadu Statewide", "past_success": 0.96, "response_speed": 0.99, "capacity": 0.95, "label_tag": "Verified Emergency Service"},
     {"id": "org-emerg-fire", "name": "Tamil Nadu Fire & Rescue — Kundrathur", "category_type": "Government Department", "track": "EMERGENCY",
@@ -301,4 +304,114 @@ def seed_all_data(db: Session, force_reset: bool = False) -> dict:
         "clusters": len(all_clusters),
         "seeded_on": today,
     }
+
+
+def ensure_governance_extensions(db: Session) -> None:
+    """Non-destructive additive seeding for 9 roles, hashed demo accounts, Charity org, Gram Sabha, Announcements, and Assets."""
+    today = date.today().isoformat()
+
+    for r_name in ALL_ROLES:
+        if not db.query(orm.Role).filter(orm.Role.name == r_name).first():
+            db.add(orm.Role(name=r_name, description=f"{r_name} access tier"))
+
+    # Add Charity org if missing
+    if not db.query(orm.ResolverOrganisation).filter(orm.ResolverOrganisation.id == "org-charity-aid").first():
+        db.add(orm.ResolverOrganisation(
+            id="org-charity-aid",
+            name="Kancheepuram Grama Seva Charity",
+            category_type="Charity",
+            track="SUPPORT",
+            expertise=["Education", "Health", "Welfare"],
+            geographic_coverage="Kundrathur & Kancheepuram",
+            past_success=0.83,
+            response_speed=0.79,
+            capacity=0.82,
+            label_tag="PROTOTYPE ORGANISATION",
+        ))
+
+    # Ensure demo accounts have hashed passwords & mobile numbers
+    default_pw = hash_password("CivicDemo@2026")
+    demo_users = [
+        ("superadmin_demo", "Super Admin (Demo)", "9000000001", "Super Admin", "gp-moulivakkam", "State Governance Cell"),
+        ("panchayat_admin_demo", "Panchayat Admin — Moulivakkam", "9000000002", "Panchayat Admin", "gp-moulivakkam", "Moulivakkam GP"),
+        ("official_demo", "Panchayat Official — Kundrathur", "9000000003", "Panchayat Official", "gp-moulivakkam", "Sanitation & Works"),
+        ("dept_demo", "TWAD Water Dept Resolver", "9000000004", "Government Department / Resolver", "gp-moulivakkam", "TWAD & Panchayat Water Supply Wing"),
+        ("ngo_demo", "Education Support Foundation", "9000000005", "NGO / CSR Partner", "gp-moulivakkam", "Education Support Foundation"),
+        ("citizen_demo", "Meena Kumari (Citizen Demo)", "9000000006", "Citizen", "gp-moulivakkam", None),
+        ("salamangalam_admin", "Panchayat Admin — Salamangalam", "9000000007", "Panchayat Admin", "gp-salamangalam", "Salamangalam GP"),
+    ]
+    for uname, dname, mob, role, gp_id, dept in demo_users:
+        existing = db.query(orm.User).filter(orm.User.username == uname).first()
+        if not existing:
+            db.add(orm.User(
+                username=uname,
+                display_name=dname,
+                mobile_number=mob,
+                password_hash=default_pw,
+                role_name=role,
+                panchayat_id=gp_id,
+                department_or_org=dept,
+                approval_status="Approved",
+                preferred_language="en",
+                is_active=True,
+                created_at=today,
+            ))
+        elif not existing.password_hash:
+            existing.password_hash = default_pw
+            existing.mobile_number = existing.mobile_number or mob
+            existing.approval_status = "Approved"
+
+    if db.query(orm.GramSabhaMeeting).count() == 0:
+        db.add(orm.GramSabhaMeeting(
+            panchayat_id="gp-moulivakkam",
+            title="Special Pre-Monsoon Gram Sabha — Drainage & GPDP Review",
+            meeting_date="2026-12-15",
+            venue="Moulivakkam Panchayat Community Hall",
+            agenda="1. Ward 3 school-zone drainage desilting\n2. 15th FC tied-grant works review\n3. Citizen GPDP suggestions",
+            minutes_summary="Scheduled — minutes will be published after session.",
+            status="Scheduled",
+            data_type="synthetic",
+        ))
+        db.add(orm.GramSabhaMeeting(
+            panchayat_id="gp-salamangalam",
+            title="Salamangalam Quarterly Gram Sabha & Water Audit",
+            meeting_date="2026-11-20",
+            venue="Salamangalam Gram Panchayat Office",
+            agenda="1. Drinking water valve maintenance\n2. Sirumathur approach road status\n3. Social audit verification",
+            minutes_summary="Resolved to prioritize Ward 3 drainage desilting and Sirumathur road patching under MGNREGS convergence.",
+            status="Completed",
+            data_type="synthetic",
+        ))
+
+    if db.query(orm.Announcement).count() == 0:
+        db.add(orm.Announcement(
+            panchayat_id="gp-moulivakkam",
+            title="Northeast Monsoon Storm-Drain Readiness Notice",
+            category="Public Advisory",
+            body="Residents in Ward 3 and Ward 1 are requested to avoid dumping plastic waste into storm drains and report blockages via CIVICNEXUS.",
+            published_date=today,
+            data_type="synthetic",
+        ))
+        db.add(orm.Announcement(
+            panchayat_id="gp-salamangalam",
+            title="GPDP Citizen Suggestion Window Open (2026-27)",
+            category="GPDP Notice",
+            body="Citizens of Salamangalam, Nariyambakkam, and Sirumathur may submit priority development suggestions for the upcoming Gram Sabha.",
+            published_date=today,
+            data_type="synthetic",
+        ))
+
+    if db.query(orm.PanchayatAsset).count() == 0:
+        for gp_id, name, atype, ward, cond in [
+            ("gp-moulivakkam", "Overhead Water Tank (60,000L)", "Water Asset", "Ward 1", "Needs Valve Inspection"),
+            ("gp-moulivakkam", "Panchayat Union Primary School", "Education Asset", "Ward 4", "Functional"),
+            ("gp-moulivakkam", "Storm Water Main Culvert", "Drainage Asset", "Ward 3", "Needs Desilting"),
+            ("gp-salamangalam", "Salamangalam Community Hall", "Public Building", "Ward 2", "Functional"),
+            ("gp-salamangalam", "Sirumathur Drinking Water Borewell", "Water Asset", "Ward 5", "Functional"),
+        ]:
+            db.add(orm.PanchayatAsset(
+                panchayat_id=gp_id, asset_name=name, asset_type=atype, ward_label=ward, condition=cond, data_type="synthetic"
+            ))
+
+    db.commit()
 

@@ -19,6 +19,10 @@ import BountyBoardPage from './pages/BountyBoardPage';
 import ContactsPage from './pages/ContactsPage';
 import DataSourcesPage from './pages/DataSourcesPage';
 import LimitationsPage from './pages/LimitationsPage';
+import AuthPage from './pages/AuthPage';
+import GovernanceHubPage from './pages/GovernanceHubPage';
+import DecisionLabPage from './pages/DecisionLabPage';
+import AdminUsersPage from './pages/AdminUsersPage';
 
 export default function App() {
   return (
@@ -44,6 +48,10 @@ export default function App() {
             <Route path="/contacts" element={<ContactsPage />} />
             <Route path="/data-sources" element={<DataSourcesPage />} />
             <Route path="/limitations" element={<LimitationsPage />} />
+            <Route path="/login" element={<AuthPage />} />
+            <Route path="/governance" element={<GovernanceHubPage />} />
+            <Route path="/decisionlab" element={<DecisionLabPage />} />
+            <Route path="/admin" element={<AdminUsersPage />} />
           </Route>
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
